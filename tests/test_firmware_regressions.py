@@ -69,6 +69,28 @@ class FirmwareRegressionTest(unittest.TestCase):
             rx_menu.index("timer_state = ENABLED;"),
         )
 
+    def test_gate1_repeat_does_not_restart_finished_timer(self) -> None:
+        rx_functions = read_source(RX_ROOT / "src" / "functions_laser_timer_v2_rx.h")
+
+        stop_start = rx_functions.index("void stopTimerAtGate2")
+        stop_end = rx_functions.index("\nvoid Sense_Gate2", stop_start)
+        stop_body = rx_functions[stop_start:stop_end]
+        self.assertNotIn("gate1_opened = false", stop_body)
+        self.assertIn("lastGate1OpenMs = millis()", stop_body)
+
+        poll_start = rx_functions.index("void PollRadio()")
+        poll_end = rx_functions.index("\nvoid restoreIdleDisplay", poll_start)
+        poll_body = rx_functions[poll_start:poll_end]
+        self.assertIn("gate1SameHold", poll_body)
+        self.assertIn("GATE1_SAME_HOLD_MS", poll_body)
+        self.assertIn("lastGate1OpenMs = 0", poll_body)
+
+        reset_start = rx_functions.index("void resetStopwatchRunState() {")
+        reset_end = rx_functions.index("\nvoid checkEncoderOpensMenu", reset_start)
+        reset_body = rx_functions[reset_start:reset_end]
+        self.assertIn("gate1_opened = false", reset_body)
+        self.assertIn("lastGate1OpenMs = 0", reset_body)
+
     def test_protocol_headers_are_byte_identical(self) -> None:
         common = read_source(ROOT / "firmware" / "common" / "radio_protocol_v2.h")
         self.assertEqual(common, read_source(RX_ROOT / "src" / "radio_protocol_v2.h"))
