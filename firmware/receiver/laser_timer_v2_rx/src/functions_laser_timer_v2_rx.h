@@ -38,6 +38,7 @@ extern const byte sd_cs_pin = 8;
 
 Gate gate2 = {OFF, DISABLED};
 bool gate1_opened = false;
+unsigned long lastGate1OpenMs = 0;
 
 extern char timer_state = DISABLED;
 unsigned long startMillis = 0;
@@ -60,6 +61,9 @@ unsigned long buzzerUntilMs = 0;
 #define RX_BUZZER_ALIGN_MS 450
 #define RX_BUZZER_FINISH_MS 700
 #define RX_BUZZER_HZ 2000
+// TX repeats CMD_GATE1_OPEN every RADIO_GATE_REPEAT_MS while the beam stays
+// broken. A gap longer than this is a new crossing, including when CLOSE was lost.
+#define GATE1_SAME_HOLD_MS (RADIO_GATE_REPEAT_MS * 10UL)
 
 void clearLine1();
 void startRxBuzzer(unsigned long durationMs);
@@ -120,6 +124,7 @@ void resetStopwatchRunState() {
   gate2.timer_state = OFF;
   gate2.able_state = DISABLED;
   gate1_opened = false;
+  lastGate1OpenMs = 0;
   periodMillis = 0;
   startMillis = 0;
   lastDisplayMs = 0;
@@ -170,25 +175,35 @@ void PollRadio() {
     }
 
     switch (pkt.cmd) {
-      case CMD_GATE1_OPEN:
+      case CMD_GATE1_OPEN: {
         if (timer_state != ENABLED) {
           break;
         }
+        unsigned long openNow = millis();
+        // Repeats while the start beam stays broken are not a new run.
+        // stopTimerAtGate2 leaves gate1_opened set so those repeats cannot
+        // wipe a finish time that was just displayed.
+        bool gate1SameHold = gate1_opened && lastGate1OpenMs != 0 &&
+                             (openNow - lastGate1OpenMs) <= GATE1_SAME_HOLD_MS;
+        lastGate1OpenMs = openNow;
         gate1_opened = true;
-        if (gate2.timer_state == OFF) {
-          gate2.timer_state = ON;
-          startMillis = millis();
-          lastDisplayMs = 0;
-          finishedUntilMs = 0;
-          gate2BeamWasBroken = (digitalRead(gate2_pin) == GATE_ACTIVATED);
-          clearLine1();
+        if (gate1SameHold || gate2.timer_state != OFF) {
+          break;
         }
+        gate2.timer_state = ON;
+        startMillis = openNow;
+        lastDisplayMs = 0;
+        finishedUntilMs = 0;
+        gate2BeamWasBroken = (digitalRead(gate2_pin) == GATE_ACTIVATED);
+        clearLine1();
         break;
+      }
       case CMD_GATE1_CLOSED:
         if (timer_state != ENABLED) {
           break;
         }
         gate1_opened = false;
+        lastGate1OpenMs = 0;
         break;
       case CMD_PING:
         break;
@@ -303,7 +318,6 @@ void stopTimerAtGate2(unsigned long now) {
 
   gate2.timer_state = OFF;
   gate2.able_state = DISABLED;
-  gate1_opened = false;
 
   lcd.setCursor(0, 0);
   lcd.print(periodMillis, 2);
@@ -315,6 +329,11 @@ void stopTimerAtGate2(unsigned long now) {
 
   sendGateClosedBurst(radio, addresses);
   resumeRxListening();
+  if (gate1_opened) {
+    // The finish send is deaf to OPEN repeats. Stamp the hold after it so
+    // the next repeat of this same beam is not treated as a new crossing.
+    lastGate1OpenMs = millis();
+  }
 
   finishedUntilMs = now + RX_FINISHED_DISPLAY_MS;
   lcd.setCursor(0, 1);
